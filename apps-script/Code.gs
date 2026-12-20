@@ -256,14 +256,21 @@ function savePortfolio(token, payload) {
   const clean = sanitizePortfolio_(payload);
   const serialized = JSON.stringify(clean);
   if (serialized.length > 45000) throw new Error('Portfolio content is too large. Reduce text content and try again.');
-  const sheet = getPortfolioSheet_();
-  sheet.getRange('B2').setNumberFormat('@');
-  sheet.getRange('B2').setValue(serialized);
-  SpreadsheetApp.flush();
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sheet = getPortfolioSheet_();
+    sheet.getRange('B2').setNumberFormat('@');
+    sheet.getRange('B2').setValue(serialized);
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
   return { ok: true, updatedAt: clean.updatedAt };
 }
 
-function uploadPortfolioImage(token, dataUrl, originalName) {
+function uploadPortfolioImage(token, dataUrl, originalName, imageKey) {
   requireSession_(token);
   dataUrl = String(dataUrl || '');
   const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
@@ -278,7 +285,39 @@ function uploadPortfolioImage(token, dataUrl, originalName) {
   const file = folder.createFile(blob);
   file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
   const fileId = file.getId();
-  return { ok: true, url: 'https://drive.google.com/uc?export=view&id=' + encodeURIComponent(fileId), fileId: fileId };
+  const imageUrl = 'https://drive.google.com/uc?export=view&id=' + encodeURIComponent(fileId);
+
+  // Persist the image URL immediately. The image binary stays in Drive;
+  // only its public display URL is written into the portfolio JSON in Sheets.
+  const key = String(imageKey || '').trim();
+  if (key !== 'profile' && PROJECT_IDS.indexOf(key) === -1) {
+    throw new Error('Image destination is missing or invalid. Please upload the image again from the correct field.');
+  }
+  savePortfolioImageUrl_(key, imageUrl);
+  return { ok: true, url: imageUrl, fileId: fileId, savedToSheet: true };
+}
+
+function savePortfolioImageUrl_(imageKey, imageUrl) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const current = readPortfolio_();
+    current.profilePhoto = current.profilePhoto || '';
+    current.projectImages = current.projectImages || {};
+    if (imageKey === 'profile') current.profilePhoto = imageUrl;
+    else current.projectImages[imageKey] = imageUrl;
+    current.updatedAt = new Date().toISOString();
+
+    const clean = sanitizePortfolio_(current);
+    const serialized = JSON.stringify(clean);
+    if (serialized.length > 45000) throw new Error('Portfolio content is too large to save the image link.');
+    const sheet = getPortfolioSheet_();
+    sheet.getRange('B2').setNumberFormat('@');
+    sheet.getRange('B2').setValue(serialized);
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function logoutPortfolio(token) {

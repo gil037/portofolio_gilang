@@ -82,7 +82,7 @@ window.addEventListener('message', function(event) {
       case 'requestMagicLink': runner.requestMagicLink(); break;
       case 'loadPortfolio': runner.getPortfolio(payload.token); break;
       case 'savePortfolio': runner.savePortfolio(payload.token, payload.data); break;
-      case 'uploadImage': runner.uploadPortfolioImage(payload.token, payload.dataUrl, payload.fileName); break;
+      case 'uploadImage': runner.uploadPortfolioImage(payload.token, payload.dataUrl, payload.fileName, payload.imageKey); break;
       case 'logout': runner.logoutPortfolio(payload.token); break;
       default: reply(source, requestId, null, 'Unknown admin action.');
     }
