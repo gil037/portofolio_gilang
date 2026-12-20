@@ -1,14 +1,63 @@
 <!doctype html>
-<html><head><base target="_top"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
-html,body{margin:0;width:100%;height:100%;background:#edf3ef;font-family:Arial,sans-serif}iframe{width:100%;height:100%;border:0;display:block}.load{position:fixed;inset:0;display:grid;place-items:center;background:#edf3ef;color:#476755;font-size:14px;z-index:-1}
-</style></head><body>
-<div class="load">Opening secure portfolio admin…</div>
-<iframe id="adminFrame" title="Gilang portfolio admin" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+<html>
+<head>
+  <base target="_top">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    html,body{margin:0;width:100%;height:100%;background:#edf3ef;font-family:Arial,sans-serif}
+    iframe{width:100%;height:100%;border:0;display:block}
+    .load{position:fixed;inset:0;display:grid;place-items:center;background:#edf3ef;color:#476755;font-size:14px;z-index:-1}
+  </style>
+</head>
+<body>
+  <div class="load">Opening secure portfolio admin…</div>
+  <iframe id="adminFrame" title="Gilang portfolio admin" referrerpolicy="strict-origin-when-cross-origin"></iframe>
 <script>
 const ADMIN_URL = <?!= JSON.stringify(adminUrl) ?>;
 const GITHUB_ORIGIN = <?!= JSON.stringify(githubOrigin) ?>;
+const SERVER_BOOTSTRAP_TOKEN = <?!= JSON.stringify(bootstrapToken) ?>;
+const MAGIC_LINK_TOKEN = <?!= JSON.stringify(magicToken) ?>;
+const SESSION_STORAGE_KEY = 'gypAdminSession';
 const frame = document.getElementById('adminFrame');
+let activeSessionToken = SERVER_BOOTSTRAP_TOKEN || '';
+let authErrorMessage = '';
+
+// Restore a session after an iframe/page refresh in the same browser tab.
+if (!activeSessionToken) {
+  try { activeSessionToken = sessionStorage.getItem(SESSION_STORAGE_KEY) || ''; } catch (e) {}
+}
+
 frame.src = ADMIN_URL;
+function sendBootstrapToken() {
+  if (activeSessionToken && frame.contentWindow) {
+    frame.contentWindow.postMessage({ source: 'gypBridgeAuth', token: activeSessionToken }, GITHUB_ORIGIN);
+  } else if (authErrorMessage && frame.contentWindow) {
+    frame.contentWindow.postMessage({ source: 'gypBridgeAuthError', message: authErrorMessage }, GITHUB_ORIGIN);
+  }
+}
+frame.addEventListener('load', sendBootstrapToken);
+
+// Exchange the emailed one-time link for an admin session only after this page's JavaScript runs.
+// A simple email link-preview/prefetch request that does not execute JS will not consume the link.
+if (MAGIC_LINK_TOKEN && !activeSessionToken) {
+  google.script.run
+    .withSuccessHandler(function(result) {
+      if (!result || !result.ok || !result.sessionToken) {
+        authErrorMessage = (result && result.message) || 'The sign-in link is invalid, expired, or has already been used. Request a new link.';
+        sendBootstrapToken();
+        return;
+      }
+      activeSessionToken = result.sessionToken;
+      try { sessionStorage.setItem(SESSION_STORAGE_KEY, activeSessionToken); } catch (e) {}
+      sendBootstrapToken();
+    })
+    .withFailureHandler(function(error) {
+      authErrorMessage = error && error.message ? error.message : 'Unable to verify the sign-in link. Request a new link.';
+      sendBootstrapToken();
+    })
+    .consumeMagicLink(MAGIC_LINK_TOKEN);
+}
+
 function reply(source, requestId, result, error) {
   source.postMessage({source:'gypBridge', requestId:requestId, result:result || null, error:error || null}, GITHUB_ORIGIN);
 }
@@ -20,12 +69,17 @@ window.addEventListener('message', function(event) {
   const requestId = message.requestId;
   const payload = message.payload || {};
   const runner = google.script.run
-    .withSuccessHandler(function(result){ reply(source, requestId, result, null); })
+    .withSuccessHandler(function(result){
+      if (message.action === 'logout') {
+        activeSessionToken = '';
+        try { sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch (e) {}
+      }
+      reply(source, requestId, result, null);
+    })
     .withFailureHandler(function(error){ reply(source, requestId, null, error && error.message ? error.message : 'Server request failed.'); });
   try {
     switch (message.action) {
-      case 'requestOtp': runner.requestOtp(); break;
-      case 'verifyOtp': runner.verifyOtp(payload.code); break;
+      case 'requestMagicLink': runner.requestMagicLink(); break;
       case 'loadPortfolio': runner.getPortfolio(payload.token); break;
       case 'savePortfolio': runner.savePortfolio(payload.token, payload.data); break;
       case 'uploadImage': runner.uploadPortfolioImage(payload.token, payload.dataUrl, payload.fileName); break;
@@ -36,4 +90,6 @@ window.addEventListener('message', function(event) {
     reply(source, requestId, null, error && error.message ? error.message : 'Unable to process request.');
   }
 });
-</script></body></html>
+</script>
+</body>
+</html>

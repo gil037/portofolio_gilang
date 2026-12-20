@@ -1,15 +1,14 @@
 /**
  * Gilang Portfolio backend.
  * GitHub Pages hosts index.html, admin.html, and config.js.
- * Apps Script handles OTP, private admin actions, Google Sheets, and Drive image uploads.
+ * Apps Script handles email magic-link authentication, private admin actions, Google Sheets, and Drive image uploads.
  * Configure Script Properties before running initializePortfolioStorage().
  */
 const PROP = PropertiesService.getScriptProperties();
 const PORTFOLIO_SHEET_NAME = 'PortfolioData';
-const OTP_TTL_MS = 5 * 60 * 1000;
+const MAGIC_LINK_TTL_MS = 10 * 60 * 1000;
 const SESSION_TTL_SECONDS = 60 * 60;
-const OTP_COOLDOWN_SECONDS = 60;
-const OTP_MAX_ATTEMPTS = 5;
+const MAGIC_LINK_COOLDOWN_SECONDS = 60;
 const EDITABLE_KEYS = [
   'heroCopy','about1','about2','about3',
   'expGpe','expCodero','expMan','expDicoding','expMarketing',
@@ -19,14 +18,19 @@ const PROJECT_IDS = ['smartdoor','nexus','docs','record','tcms'];
 
 function doGet(e) {
   const p = (e && e.parameter) || {};
-  if (p.view === 'admin') {
-    const adminUrl = requiredProperty_('ADMIN_PAGE_URL');
-    const githubOrigin = requiredProperty_('GITHUB_ORIGIN');
-    const template = HtmlService.createTemplateFromFile('Bridge');
-    template.adminUrl = adminUrl;
-    template.githubOrigin = githubOrigin;
-    return template.evaluate().setTitle('Gilang Portfolio — Secure Admin');
+
+  // A clicked email magic link is validated server-side and exchanged for a short-lived admin session.
+  if (p.action === 'magic') {
+    // The HTML bridge consumes the token with google.script.run after the page loads.
+    // This avoids consuming links on simple email-security URL prefetches that do not run JavaScript.
+    if (!/^[A-Fa-f0-9]{64}$/.test(String(p.token || ''))) {
+      return magicLinkMessage_('This sign-in link is invalid. Request a new link from the portfolio website.');
+    }
+    return renderAdminBridge_('', String(p.token));
   }
+
+  if (p.view === 'admin') return renderAdminBridge_('', '');
+
   if (p.action === 'public') {
     const payload = getPublicPortfolio_();
     const callback = String(p.callback || '');
@@ -45,6 +49,27 @@ function doGet(e) {
   return HtmlService.createHtmlOutput('Portfolio backend is running.');
 }
 
+/** Renders the GitHub-hosted admin page inside the Apps Script bridge. */
+function renderAdminBridge_(sessionToken, magicToken) {
+  const template = HtmlService.createTemplateFromFile('Bridge');
+  template.adminUrl = requiredProperty_('ADMIN_PAGE_URL');
+  template.githubOrigin = requiredProperty_('GITHUB_ORIGIN');
+  template.bootstrapToken = String(sessionToken || '');
+  template.magicToken = String(magicToken || '');
+  return template.evaluate().setTitle('Gilang Portfolio — Secure Admin');
+}
+
+/** Friendly page shown when a magic link is invalid, expired, or already used. */
+function magicLinkMessage_(message) {
+  const adminUrl = requiredProperty_('ADMIN_PAGE_URL');
+  const safeMessage = String(message || 'The sign-in link could not be verified.')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const html = '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign-in link unavailable</title>' +
+    '<style>body{font:16px/1.6 Arial,sans-serif;background:#edf3ef;color:#1c2b25;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}.card{max-width:460px;background:#edf3ef;padding:32px;border-radius:22px;box-shadow:8px 8px 20px #d1dbd4,-8px -8px 20px #fff;text-align:center}a{display:inline-block;margin-top:16px;padding:12px 18px;background:#39ad83;color:white;text-decoration:none;border-radius:12px;font-weight:bold}</style></head><body><main class="card"><h2>Sign-in link unavailable</h2><p>' + safeMessage + '</p><a href="' + adminUrl.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '">Request a new sign-in link</a></main></body></html>';
+  return HtmlService.createHtmlOutput(html).setTitle('Sign-in link unavailable');
+}
+
 /**
  * Run from the Apps Script editor after setting AUTHORIZED_EMAIL, ADMIN_PAGE_URL,
  * and GITHUB_ORIGIN. Creates the Google Spreadsheet, PortfolioData table, and
@@ -60,8 +85,8 @@ function initializePortfolioStorage() {
   const sheet = getOrCreatePortfolioDataSheet_(ss);
   initializePortfolioTable_(sheet);
 
-  if (!PROP.getProperty('OTP_PEPPER')) {
-    PROP.setProperty('OTP_PEPPER', Utilities.getUuid() + Utilities.getUuid());
+  if (!PROP.getProperty('MAGIC_LINK_PEPPER')) {
+    PROP.setProperty('MAGIC_LINK_PEPPER', Utilities.getUuid() + Utilities.getUuid());
   }
 
   // Trigger Google authorization for email, Sheets, and Drive during setup.
@@ -138,70 +163,87 @@ function initializePortfolioTable_(sheet) {
   }
 }
 
-/** Sends a short-lived OTP to the single owner email stored in Script Properties. */
-function requestOtp() {
+/**
+ * Sends a single-use sign-in link to AUTHORIZED_EMAIL.
+ * The raw token is emailed once; only its salted hash is stored server-side.
+ */
+function requestMagicLink() {
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
     const cache = CacheService.getScriptCache();
-    if (cache.get('gyp_otp_cooldown')) {
-      return { ok: false, message: 'Please wait about one minute before requesting another code.' };
+    if (cache.get('gyp_magic_link_cooldown')) {
+      return { ok: false, message: 'Please wait about one minute before requesting another sign-in link.' };
     }
+
     const email = requiredProperty_('AUTHORIZED_EMAIL');
-    const otp = makeOtp_();
-    const pepper = PROP.getProperty('OTP_PEPPER') || Utilities.getUuid();
-    PROP.setProperty('OTP_PEPPER', pepper);
-    PROP.setProperty('OTP_HASH', sha256_(otp + pepper));
-    PROP.setProperty('OTP_EXPIRES_AT', String(Date.now() + OTP_TTL_MS));
-    PROP.setProperty('OTP_ATTEMPTS', '0');
-    cache.put('gyp_otp_cooldown', '1', OTP_COOLDOWN_SECONDS);
+    const appUrl = ScriptApp.getService().getUrl();
+    if (!appUrl || !/\/exec$/.test(appUrl)) {
+      throw new Error('Apps Script Web App URL is unavailable. Deploy the project as a Web App first.');
+    }
+
+    const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+    const pepper = PROP.getProperty('MAGIC_LINK_PEPPER') || (Utilities.getUuid() + Utilities.getUuid());
+    PROP.setProperty('MAGIC_LINK_PEPPER', pepper);
+    PROP.setProperty('MAGIC_LINK_HASH', sha256_(token + pepper));
+    PROP.setProperty('MAGIC_LINK_EXPIRES_AT', String(Date.now() + MAGIC_LINK_TTL_MS));
+
+    const link = appUrl + '?action=magic&token=' + encodeURIComponent(token);
+    cache.put('gyp_magic_link_cooldown', '1', MAGIC_LINK_COOLDOWN_SECONDS);
+
     try {
       MailApp.sendEmail({
         to: email,
-        subject: 'Your Gilang Portfolio verification code',
-        body: 'Your portfolio admin verification code is: ' + otp + '\n\nThis code expires in 5 minutes. If you did not request it, you can ignore this email.',
-        htmlBody: '<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;padding:24px;color:#1c2b25"><h2>Portfolio admin verification</h2><p>Your one-time verification code is:</p><div style="font-size:32px;font-weight:700;letter-spacing:8px;padding:18px;background:#edf3ef;border-radius:12px;text-align:center">' + otp + '</div><p>This code expires in <b>5 minutes</b>. Do not share it with anyone.</p><p style="color:#718078;font-size:12px">If you did not request this code, you can ignore this email.</p></div>'
+        subject: 'Your secure Gilang Portfolio admin sign-in link',
+        body: 'Use this link to open your portfolio admin dashboard: ' + link + '\n\nThe link expires in 10 minutes and can only be used once. If you did not request it, you can ignore this email.',
+        htmlBody: '<div style="font-family:Arial,sans-serif;max-width:540px;margin:auto;padding:26px;color:#1c2b25"><h2>Sign in to your portfolio admin</h2><p>Click the button below. Your identity will be verified automatically and the admin dashboard will open.</p><p style="margin:28px 0"><a href="' + link + '" style="display:inline-block;padding:14px 22px;border-radius:12px;background:#39ad83;color:#fff;text-decoration:none;font-weight:bold">Verify and open admin dashboard</a></p><p>This link expires in <b>10 minutes</b> and can only be used once.</p><p style="color:#718078;font-size:12px">If you did not request this link, you can ignore this email. Do not forward or share it.</p></div>'
       });
     } catch (err) {
-      clearOtp_();
-      cache.remove('gyp_otp_cooldown');
-      throw new Error('The verification email could not be sent. Check Mail permissions and try again.');
+      clearMagicLink_();
+      cache.remove('gyp_magic_link_cooldown');
+      throw new Error('The sign-in email could not be sent. Check Mail permissions and the Apps Script execution log.');
     }
-    return { ok: true, message: 'A verification code has been sent to your registered email. Check your inbox and spam folder.' };
+
+    return { ok: true, message: 'A secure sign-in link has been sent to your registered email. Open the email and click the button to enter the dashboard.' };
   } finally {
     lock.releaseLock();
   }
 }
 
-/** Verifies an OTP and returns a one-hour random session token. */
-function verifyOtp(code) {
-  code = String(code || '').trim();
-  if (!/^\d{6}$/.test(code)) return { ok: false, message: 'Enter the 6-digit verification code.' };
+/** Validates and consumes a magic link exactly once, then creates an admin session. */
+function consumeMagicLink(rawToken) {
+  const token = String(rawToken || '').trim();
+  if (!/^[A-Fa-f0-9]{64}$/.test(token)) {
+    return { ok: false, message: 'The sign-in link is invalid. Request a new link from the portfolio website.' };
+  }
+
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    const hash = PROP.getProperty('OTP_HASH');
-    const expires = Number(PROP.getProperty('OTP_EXPIRES_AT') || 0);
-    if (!hash || !expires || Date.now() > expires) {
-      clearOtp_();
-      return { ok: false, message: 'The code has expired. Request a new code.' };
+    const storedHash = PROP.getProperty('MAGIC_LINK_HASH');
+    const expiresAt = Number(PROP.getProperty('MAGIC_LINK_EXPIRES_AT') || 0);
+    if (!storedHash || !expiresAt || Date.now() > expiresAt) {
+      clearMagicLink_();
+      return { ok: false, message: 'The sign-in link has expired or has already been used. Request a new link.' };
     }
-    const attempts = Number(PROP.getProperty('OTP_ATTEMPTS') || 0) + 1;
-    PROP.setProperty('OTP_ATTEMPTS', String(attempts));
-    if (!safeEquals_(hash, sha256_(code + (PROP.getProperty('OTP_PEPPER') || '')))) {
-      if (attempts >= OTP_MAX_ATTEMPTS) {
-        clearOtp_();
-        return { ok: false, message: 'Too many incorrect attempts. Request a new code.' };
-      }
-      return { ok: false, message: 'Incorrect code. ' + (OTP_MAX_ATTEMPTS - attempts) + ' attempts remaining.' };
+
+    const pepper = requiredProperty_('MAGIC_LINK_PEPPER');
+    if (!safeEquals_(storedHash, sha256_(token + pepper))) {
+      return { ok: false, message: 'The sign-in link is invalid. Request a new link from the portfolio website.' };
     }
-    clearOtp_();
-    const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
-    CacheService.getScriptCache().put('gyp_session_' + token, '1', SESSION_TTL_SECONDS);
-    return { ok: true, token: token, expiresIn: SESSION_TTL_SECONDS };
+
+    // Remove the one-time token before creating the admin session.
+    clearMagicLink_();
+    const sessionToken = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '').slice(0, 8);
+    CacheService.getScriptCache().put('gyp_session_' + sessionToken, '1', SESSION_TTL_SECONDS);
+    return { ok: true, sessionToken: sessionToken };
   } finally {
     lock.releaseLock();
   }
+}
+
+function clearMagicLink_() {
+  ['MAGIC_LINK_HASH', 'MAGIC_LINK_EXPIRES_AT'].forEach(key => PROP.deleteProperty(key));
 }
 
 function getPortfolio(token) {
@@ -311,10 +353,6 @@ function requiredProperty_(name) {
   if (!value) throw new Error('Missing Script Property: ' + name + '. Configure it in Apps Script Project Settings.');
   return value;
 }
-function makeOtp_() {
-  const digits = Utilities.getUuid().replace(/\D/g, '');
-  return String((Number(digits.slice(0, 9)) % 900000) + 100000).padStart(6, '0');
-}
 function sha256_(value) {
   const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(value), Utilities.Charset.UTF_8);
   return bytes.map(b => ('0' + ((b + 256) % 256).toString(16)).slice(-2)).join('');
@@ -325,7 +363,4 @@ function safeEquals_(a, b) {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
-}
-function clearOtp_() {
-  ['OTP_HASH', 'OTP_EXPIRES_AT', 'OTP_ATTEMPTS'].forEach(k => PROP.deleteProperty(k));
 }
