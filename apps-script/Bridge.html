@@ -1,0 +1,39 @@
+<!doctype html>
+<html><head><base target="_top"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+html,body{margin:0;width:100%;height:100%;background:#edf3ef;font-family:Arial,sans-serif}iframe{width:100%;height:100%;border:0;display:block}.load{position:fixed;inset:0;display:grid;place-items:center;background:#edf3ef;color:#476755;font-size:14px;z-index:-1}
+</style></head><body>
+<div class="load">Opening secure portfolio admin…</div>
+<iframe id="adminFrame" title="Gilang portfolio admin" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+<script>
+const ADMIN_URL = <?!= JSON.stringify(adminUrl) ?>;
+const GITHUB_ORIGIN = <?!= JSON.stringify(githubOrigin) ?>;
+const frame = document.getElementById('adminFrame');
+frame.src = ADMIN_URL;
+function reply(source, requestId, result, error) {
+  source.postMessage({source:'gypBridge', requestId:requestId, result:result || null, error:error || null}, GITHUB_ORIGIN);
+}
+window.addEventListener('message', function(event) {
+  if (event.origin !== GITHUB_ORIGIN || event.source !== frame.contentWindow) return;
+  const message = event.data;
+  if (!message || message.source !== 'gypAdmin' || typeof message.requestId !== 'string' || message.requestId.length > 100) return;
+  const source = event.source;
+  const requestId = message.requestId;
+  const payload = message.payload || {};
+  const runner = google.script.run
+    .withSuccessHandler(function(result){ reply(source, requestId, result, null); })
+    .withFailureHandler(function(error){ reply(source, requestId, null, error && error.message ? error.message : 'Server request failed.'); });
+  try {
+    switch (message.action) {
+      case 'requestOtp': runner.requestOtp(); break;
+      case 'verifyOtp': runner.verifyOtp(payload.code); break;
+      case 'loadPortfolio': runner.getPortfolio(payload.token); break;
+      case 'savePortfolio': runner.savePortfolio(payload.token, payload.data); break;
+      case 'uploadImage': runner.uploadPortfolioImage(payload.token, payload.dataUrl, payload.fileName); break;
+      case 'logout': runner.logoutPortfolio(payload.token); break;
+      default: reply(source, requestId, null, 'Unknown admin action.');
+    }
+  } catch (error) {
+    reply(source, requestId, null, error && error.message ? error.message : 'Unable to process request.');
+  }
+});
+</script></body></html>
