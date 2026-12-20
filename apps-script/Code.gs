@@ -155,7 +155,7 @@ function initializePortfolioTable_(sheet) {
     const initialPortfolio = {
       version: 1,
       translations: { en: {}, id: {} },
-      contact: { email: '', linkedin: '', github: '' },
+      contact: { email: '', linkedin: '', github: 'https://github.com/gil037' },
       profilePhoto: '',
       projectImages: {}
     };
@@ -248,7 +248,7 @@ function clearMagicLink_() {
 
 function getPortfolio(token) {
   requireSession_(token);
-  return { ok: true, data: readPortfolio_() };
+  return { ok: true, data: sanitizePortfolio_(readPortfolio_()) };
 }
 
 function savePortfolio(token, payload) {
@@ -285,7 +285,7 @@ function uploadPortfolioImage(token, dataUrl, originalName, imageKey) {
   const file = folder.createFile(blob);
   file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
   const fileId = file.getId();
-  const imageUrl = 'https://drive.google.com/uc?export=view&id=' + encodeURIComponent(fileId);
+  const imageUrl = 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(fileId) + '&sz=w1600';
 
   // Persist the image URL immediately. The image binary stays in Drive;
   // only its public display URL is written into the portfolio JSON in Sheets.
@@ -353,7 +353,7 @@ function sanitizePortfolio_(input) {
     contact: {
       email: cleanText_(input.contact && input.contact.email, 160),
       linkedin: cleanUrl_(input.contact && input.contact.linkedin),
-      github: cleanUrl_(input.contact && input.contact.github)
+      github: cleanUrl_(input.contact && input.contact.github) || 'https://github.com/gil037'
     },
     profilePhoto: cleanImageUrl_(input.profilePhoto),
     projectImages: {}
@@ -379,7 +379,13 @@ function cleanUrl_(value) {
 function cleanImageUrl_(value) {
   const s = cleanText_(value, 1000).trim();
   if (!s) return '';
-  return /^https:\/\/drive\.google\.com\/uc\?export=view&id=[A-Za-z0-9_-]+$/.test(s) ? s : '';
+
+  // Normalize both older Drive preview links and newer thumbnail links.
+  // Google Drive thumbnail URLs are more suitable for direct HTML <img> rendering.
+  let match = s.match(/^https:\/\/drive\.google\.com\/uc\?export=view&id=([A-Za-z0-9_-]+)$/);
+  if (!match) match = s.match(/^https:\/\/drive\.google\.com\/thumbnail\?id=([A-Za-z0-9_-]+)(?:&sz=w[0-9]+)?$/);
+  if (!match) return '';
+  return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(match[1]) + '&sz=w1600';
 }
 function requireSession_(token) {
   token = String(token || '');

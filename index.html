@@ -91,12 +91,64 @@ id:{home:'Beranda',aboutNav:'Tentang',skillsNav:'Keahlian',experienceNav:'Pengal
 let lang='en',data={};const $=id=>document.getElementById(id);
 const GAS_API_URL=window.GYP_CONFIG?.APPS_SCRIPT_URL||'';
 const isConfigured=()=>/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/.test(GAS_API_URL);
-function applyLanguage(l){lang=l;document.documentElement.lang=l;document.querySelectorAll('[data-t]').forEach(el=>{const v=T[l][el.dataset.t];if(v!==undefined)el.innerHTML=v});document.querySelectorAll('[data-edit]').forEach(el=>{const k=el.dataset.edit;el.textContent=data.translations?.[l]?.[k]||DEFAULTS[l][k]||el.textContent});$('lang').innerHTML=l==='en'?'EN <b>/ ID</b>':'EN / <b>ID</b>'}
-function photo(){const src=data.profilePhoto||'';const img=$('heroPhotoImg'),box=$('heroPhoto'),nav=$('navAvatar');if(src){img.src=src;box.classList.add('has');nav.src=src;nav.classList.add('show')}else{img.removeAttribute('src');box.classList.remove('has');nav.removeAttribute('src');nav.classList.remove('show')}}
-function visuals(){const ids=['smartdoor','nexus','docs','record','tcms'];ids.forEach(id=>{const box=$('visual-'+id);if(!box)return;const img=box.querySelector('img'),src=data.projectImages?.[id];if(src){img.src=src;box.classList.add('has-image')}else{img.removeAttribute('src');box.classList.remove('has-image')}})}
-function contact(){const host=$('contactLinks');host.innerHTML='';const c=data.contact||{};[['Email',c.email,c.email?'mailto:'+c.email:''],['LinkedIn',c.linkedin,c.linkedin],['GitHub',c.github,c.github]].forEach(([name,value,url])=>{if(value){const a=document.createElement('a');a.href=url;a.textContent=name+' ↗';if(!url.startsWith('mailto:')){a.target='_blank';a.rel='noopener'}host.append(a)}});const btn=$('contactBtn');if(c.email){btn.href='mailto:'+c.email}else{btn.href='#contact'}}
+function applyLanguage(l){lang=l;document.documentElement.lang=l;document.querySelectorAll('[data-t]').forEach(el=>{const v=T[l][el.dataset.t];if(v!==undefined)el.innerHTML=v});document.querySelectorAll('[data-edit]').forEach(el=>{const k=el.dataset.edit;el.textContent=data.translations?.[l]?.[k]||DEFAULTS[l][k]||el.textContent});$('lang').innerHTML=l==='en'?'EN <b>/ ID</b>':'EN / <b>ID</b>';if(typeof contact==='function')contact()}
+function photo(){
+  const src=data.profilePhoto||'';const img=$('heroPhotoImg'),box=$('heroPhoto'),nav=$('navAvatar');
+  if(src){
+    img.onerror=()=>{box.classList.remove('has');img.removeAttribute('src')};
+    nav.onerror=()=>{nav.classList.remove('show');nav.removeAttribute('src')};
+    img.src=src;box.classList.add('has');nav.src=src;nav.classList.add('show');
+  }else{img.removeAttribute('src');box.classList.remove('has');nav.removeAttribute('src');nav.classList.remove('show')}
+}
+function visuals(){
+  const ids=['smartdoor','nexus','docs','record','tcms'];
+  ids.forEach(id=>{
+    const box=$('visual-'+id);if(!box)return;
+    const img=box.querySelector('img'),src=data.projectImages?.[id];
+    if(src){
+      img.alt=id.toUpperCase()+' project screenshot';
+      img.onerror=()=>{box.classList.remove('has-image');img.removeAttribute('src')};
+      img.onload=()=>box.classList.add('has-image');
+      img.src=src;
+    }else{img.removeAttribute('src');box.classList.remove('has-image')}
+  });
+}
+function contact(){
+  const host=$('contactLinks');
+  host.innerHTML='';
+  const defaults=window.GYP_CONFIG?.DEFAULT_CONTACT||{};
+  const stored=data.contact||{};
+  const c={email:stored.email||defaults.email||'',linkedin:stored.linkedin||defaults.linkedin||'',github:stored.github||defaults.github||''};
+  const addLink=(name,url)=>{
+    if(!url)return;
+    const a=document.createElement('a');
+    a.href=url;
+    a.textContent=name+' ↗';
+    if(!url.startsWith('mailto:')){a.target='_blank';a.rel='noopener noreferrer'}
+    host.append(a);
+  };
+  if(c.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)) addLink('Email','mailto:'+c.email);
+  if(c.linkedin && /^https:\/\//i.test(c.linkedin)) addLink('LinkedIn',c.linkedin);
+  if(c.github && /^https:\/\//i.test(c.github)) addLink('GitHub',c.github);
+  const btn=$('contactBtn');
+  if(c.email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.email)){
+    btn.href='mailto:'+c.email;btn.textContent=(lang==='id'?'Kirim email ↗':'Email me ↗');btn.removeAttribute('target');
+  }else if(c.github){
+    btn.href=c.github;btn.target='_blank';btn.rel='noopener noreferrer';btn.textContent=(lang==='id'?'Lihat GitHub ↗':'Visit GitHub ↗');
+  }else{
+    btn.href='#projects';btn.removeAttribute('target');btn.textContent=(lang==='id'?'Lihat proyek ↗':'View projects ↗');
+  }
+}
 function applyRemoteData(remote){data=remote&&typeof remote==='object'?remote:{};applyLanguage(lang);photo();visuals();contact()}
-function loadPublicData(){if(!isConfigured())return;window.__gypPublicData=function(remote){applyRemoteData(remote);};const script=document.createElement('script');script.src=GAS_API_URL+'?action=public&callback=__gypPublicData&v='+Date.now();script.async=true;script.onerror=()=>console.warn('Portfolio data could not be loaded from Google Sheets.');document.head.appendChild(script)}
+function loadPublicData(){
+  if(!isConfigured())return;
+  window.__gypPublicData=function(remote){applyRemoteData(remote);};
+  const script=document.createElement('script');
+  script.src=GAS_API_URL+'?action=public&callback=__gypPublicData&v='+Date.now();
+  script.async=true;
+  script.onerror=()=>{console.warn('Portfolio data could not be loaded from Google Sheets.');contact()};
+  document.head.appendChild(script);
+}
 function configureAdminLinks(){['adminLink','adminFooterLink'].forEach(id=>{const a=$(id);if(!a)return;if(isConfigured()){a.href=GAS_API_URL+'?view=admin';a.target='_blank';a.rel='noopener'}else{a.href='#admin';a.addEventListener('click',e=>{e.preventDefault();alert('Admin access is not configured yet. Add the Apps Script Web App URL to config.js.');})}})}
 applyLanguage('en');photo();visuals();contact();$('year').textContent=new Date().getFullYear();$('lang').addEventListener('click',()=>applyLanguage(lang==='en'?'id':'en'));$('menu').addEventListener('click',()=>$('navlinks').classList.toggle('open'));$('navlinks').querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>$('navlinks').classList.remove('open')));configureAdminLinks();loadPublicData();
 </script>

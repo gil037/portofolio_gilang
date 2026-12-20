@@ -1,97 +1,56 @@
-# Gilang Yuda Pratama — Portfolio (GitHub Pages + Google Sheets)
+# Gilang Yuda Pratama — Portfolio (Full Revised Package)
 
-This package uses GitHub Pages for the static website, Google Apps Script as the backend, Google Sheets for portfolio content, and Google Drive for public portfolio images.
+This package keeps the public website and admin UI on GitHub Pages, while Google Apps Script handles authentication and data operations.
 
-## Website addresses
+## Files and destinations
 
-- Public homepage: https://gil037.github.io/portofolio_gilang/
-- Admin page: https://gil037.github.io/portofolio_gilang/admin.html
-- GitHub Pages origin: https://gil037.github.io
-- Authorized admin email: gilang030902@gmail.com
+### GitHub repository root (`gil037/portofolio_gilang`)
+- `index.html` — public portfolio homepage.
+- `admin.html` — admin dashboard with magic-link sign-in.
+- `config.js` — Apps Script URL and safe public fallback contact links.
 
-## Architecture
+### Google Apps Script project
+- `Code.gs` — magic-link authentication, Sheets storage, public JSONP read endpoint, and Drive image upload.
+- `Bridge.html` — secure bridge between the Apps Script web app and GitHub-hosted admin page.
 
-- GitHub Pages hosts `index.html`, `admin.html`, and `config.js`.
-- Google Apps Script runs `apps-script/Code.gs` and `apps-script/Bridge.html`.
-- Google Sheets stores public portfolio content.
-- Google Drive stores profile and project images.
-- Admin authentication uses a single-use email sign-in link (magic link). The link expires after 10 minutes; the resulting admin session lasts up to 1 hour.
+## Existing website and backend configuration
 
-## 1. Update GitHub Pages files
+The `config.js` in this package is already configured for:
+- GitHub Pages site: `https://gil037.github.io/portofolio_gilang/`
+- Apps Script Web App URL: `https://script.google.com/macros/s/AKfycbwea5JNvmcGPjAe8Hi7PsTOmoOyekqgkV49Vd36l8asgRCY7tjD5XW_aDagIQHQS4WhcA/exec`
+- Default public GitHub contact: `https://github.com/gil037`
 
-Upload/replace these files in the repository root `portofolio_gilang` on branch `main`:
+Public contact email is intentionally left blank in the default config. It will only be shown if you enter and save an email in Admin > Contact. This avoids exposing the admin-login address publicly without an explicit choice. LinkedIn is also optional.
 
-- `admin.html` (updated: email sign-in link instead of OTP input)
-- `index.html` (no change required for the magic-link change)
-- `config.js` (keep the existing Apps Script `/exec` URL)
+## Install/update steps
 
-Make sure `admin.html` is at the repository root so this URL works:
+1. Replace the repository-root `index.html`, `admin.html`, and `config.js` with the files in this package, then commit the changes to the `main` branch.
+2. In Apps Script, replace the full contents of `Code.gs` and the existing HTML file named `Bridge` with the supplied versions. Do not create a second Bridge file if one already exists.
+3. Save the Apps Script project.
+4. Deploy > Manage deployments > Edit the existing Web App deployment > select **New version** > Deploy. Keep the same deployment so the `/exec` URL remains unchanged.
+5. Check Script Properties: `AUTHORIZED_EMAIL`, `ADMIN_PAGE_URL`, and `GITHUB_ORIGIN` must still be configured. The values for this site are:
+   - `AUTHORIZED_EMAIL`: your authorized admin email address
+   - `ADMIN_PAGE_URL`: `https://gil037.github.io/portofolio_gilang/admin.html`
+   - `GITHUB_ORIGIN`: `https://gil037.github.io`
+   - `SPREADSHEET_ID` and `ASSET_FOLDER_ID` are created by `initializePortfolioStorage()` if not already present. Do not delete existing IDs.
+6. Open the public homepage and hard-refresh with Ctrl+F5.
+7. Sign into Admin using the magic link. Open Admin > Contact, confirm GitHub is set to `https://github.com/gil037`, optionally enter a public contact email and LinkedIn URL, then click **Save to Google Sheets**.
 
-`https://gil037.github.io/portofolio_gilang/admin.html`
+## Contact behavior
 
-Commit the change. The existing homepage link already opens the Apps Script bridge at `?view=admin`.
+- GitHub is shown by default, even if the Spreadsheet has no contact record yet.
+- Email is shown only after you explicitly save a public contact email.
+- LinkedIn is shown only after you enter and save a valid HTTPS URL.
+- The main contact button opens an email composer when an email is configured; otherwise it opens the GitHub profile.
 
-## 2. Update Google Apps Script files
+## Image behavior
 
-In the existing Apps Script project:
+- Image files are uploaded to the Drive folder referenced by `ASSET_FOLDER_ID`.
+- Image URLs are saved immediately into the `PortfolioData` JSON record in cell `B2`.
+- The backend accepts legacy Drive preview URLs and newer Drive thumbnail URLs, and normalizes them to `https://drive.google.com/thumbnail?...`.
+- The public site uses `projectImages.smartdoor`, `projectImages.nexus`, `projectImages.docs`, `projectImages.record`, `projectImages.tcms`, and `profilePhoto`.
+- The image Drive files must remain shared as **Anyone with the link — Viewer** for public display.
 
-1. Replace all contents of `Code.gs` with `apps-script/Code.gs` from this package.
-2. Open the existing HTML file named exactly `Bridge` (create it with **+ → HTML** if missing; omit `.html` from the name).
-3. Replace all contents of `Bridge.html` with `apps-script/Bridge.html` from this package.
-4. Save the project.
+## Important
 
-## 3. Script Properties
-
-In **Project Settings → Script Properties**, retain these values:
-
-| Property | Value |
-|---|---|
-| `AUTHORIZED_EMAIL` | `gilang030902@gmail.com` |
-| `ADMIN_PAGE_URL` | `https://gil037.github.io/portofolio_gilang/admin.html` |
-| `GITHUB_ORIGIN` | `https://gil037.github.io` |
-
-Do not manually set `SPREADSHEET_ID` for a new setup. If the spreadsheet already exists, keep the generated `SPREADSHEET_ID` and `ASSET_FOLDER_ID` properties. The initializer reuses them and will not create a second spreadsheet/folder.
-
-## 4. Initialize once (if not already done)
-
-Run `initializePortfolioStorage()` from the Apps Script editor and approve the requested permissions. This creates or reuses the portfolio spreadsheet, `PortfolioData` tab, and Drive folder. It also prepares the magic-link hash pepper property.
-
-## 5. Deploy the Apps Script update
-
-The existing deployment URL can remain the same:
-
-1. Click **Deploy → Manage deployments**.
-2. Edit the Web App deployment (pencil icon).
-3. Choose **New version**.
-4. Deploy.
-
-Use **Execute as: Me** and **Who has access: Anyone**. Admin write operations still require a verified, server-side session token. The public read endpoint only returns fields intended for the public portfolio.
-
-If you create a completely new deployment instead, replace the Apps Script URL in `config.js` with that new `/exec` URL and commit it to GitHub.
-
-## 6. Admin login flow
-
-1. Open https://gil037.github.io/portofolio_gilang/.
-2. Click **Update Website**.
-3. In the admin gate, click **Send sign-in link**.
-4. Open the email delivered to `gilang030902@gmail.com`.
-5. Click **Verify and open admin dashboard**. Apps Script validates the one-time token and opens the admin dashboard automatically.
-6. Make changes and click **Save to Google Sheets**.
-
-Security properties:
-
-- Magic link token is random, hashed before server-side storage, single-use, and expires after 10 minutes.
-- Requests are rate-limited to one per 60 seconds.
-- The resulting server-side admin session expires after 1 hour.
-- The raw magic link is a bearer credential. Do not forward it or share it. If the link expires or has already been used, request another one.
-- Apps Script validates the link; no token or secret is embedded in public GitHub source.
-
-## Troubleshooting
-
-- **No email received:** check Spam/Promotions, `AUTHORIZED_EMAIL`, Apps Script Mail permission, daily email quota, and the Apps Script Executions page.
-- **Link says expired/already used:** request a new link. A magic link can only be consumed once and lasts 10 minutes.
-- **Admin iframe does not open:** verify `ADMIN_PAGE_URL` and `GITHUB_ORIGIN` exactly, ensure `admin.html` is committed to the repository root, and verify that the Apps Script deployment was updated to a new version.
-- **Admin opens but says session expired:** update both `Code.gs` and `Bridge.html`, then deploy a new version of the Web App. Confirm the admin HTML on GitHub was also updated.
-- **Changes do not appear on the homepage:** verify the `PortfolioData` sheet and refresh the homepage after saving.
-
-Do not upload confidential company records or unapproved screenshots. Images uploaded to Drive are shared by link because the public portfolio must display them.
+The admin-login address and public contact address are separate concepts. Only publish an email in Admin > Contact if you want visitors to see it. Never publish Script Properties, magic-link tokens, or admin session tokens.
