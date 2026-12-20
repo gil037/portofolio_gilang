@@ -45,33 +45,97 @@ function doGet(e) {
   return HtmlService.createHtmlOutput('Portfolio backend is running.');
 }
 
-/** Run once after setting Script Properties. Creates the data sheet and asset folder. */
+/**
+ * Run from the Apps Script editor after setting AUTHORIZED_EMAIL, ADMIN_PAGE_URL,
+ * and GITHUB_ORIGIN. Creates the Google Spreadsheet, PortfolioData table, and
+ * Drive asset folder automatically on the first run. Later runs reuse them.
+ * SPREADSHEET_ID is optional: set it only when you want to use an existing Sheet.
+ */
 function initializePortfolioStorage() {
-  const spreadsheetId = requiredProperty_('SPREADSHEET_ID');
   requiredProperty_('AUTHORIZED_EMAIL');
   requiredProperty_('ADMIN_PAGE_URL');
   requiredProperty_('GITHUB_ORIGIN');
-  const ss = SpreadsheetApp.openById(spreadsheetId);
-  let sheet = ss.getSheetByName(PORTFOLIO_SHEET_NAME);
-  if (!sheet) sheet = ss.insertSheet(PORTFOLIO_SHEET_NAME);
-  if (!sheet.getRange('A1').getValue()) sheet.getRange('A1').setValue('Portfolio JSON');
-  if (!sheet.getRange('A2').getValue()) {
-    sheet.getRange('A2').setValue(JSON.stringify({
-      version: 1,
-      translations: { en: {}, id: {} },
-      contact: { email: '', linkedin: '', github: '' },
-      profilePhoto: '',
-      projectImages: {}
-    }));
+
+  const ss = getOrCreatePortfolioSpreadsheet_();
+  const sheet = getOrCreatePortfolioDataSheet_(ss);
+  initializePortfolioTable_(sheet);
+
+  if (!PROP.getProperty('OTP_PEPPER')) {
+    PROP.setProperty('OTP_PEPPER', Utilities.getUuid() + Utilities.getUuid());
   }
-  if (!PROP.getProperty('OTP_PEPPER')) PROP.setProperty('OTP_PEPPER', Utilities.getUuid() + Utilities.getUuid());
-  // Authorize the email scope during the one-time setup run, not on an anonymous visitor request.
+
+  // Trigger Google authorization for email, Sheets, and Drive during setup.
   MailApp.getRemainingDailyQuota();
   if (!PROP.getProperty('ASSET_FOLDER_ID')) {
     const folder = DriveApp.createFolder('Gilang Portfolio Public Assets');
     PROP.setProperty('ASSET_FOLDER_ID', folder.getId());
   }
-  return 'Portfolio storage initialized: ' + ss.getUrl();
+
+  const message = 'Portfolio setup is ready. Spreadsheet: ' + ss.getUrl() +
+    ' | Data tab: ' + PORTFOLIO_SHEET_NAME +
+    ' | Asset folder: https://drive.google.com/drive/folders/' + PROP.getProperty('ASSET_FOLDER_ID');
+  Logger.log(message);
+  return message;
+}
+
+/** Creates a new spreadsheet on the first run, or reuses the configured one. */
+function getOrCreatePortfolioSpreadsheet_() {
+  const existingId = PROP.getProperty('SPREADSHEET_ID');
+  if (existingId) {
+    try {
+      return SpreadsheetApp.openById(existingId);
+    } catch (err) {
+      throw new Error('SPREADSHEET_ID is set but cannot be opened. Check that ID or remove the SPREADSHEET_ID Script Property to let setup create a new spreadsheet. Details: ' + err.message);
+    }
+  }
+
+  const ss = SpreadsheetApp.create('Gilang Portfolio Data');
+  PROP.setProperty('SPREADSHEET_ID', ss.getId());
+  return ss;
+}
+
+/** Creates/renames the data tab without deleting existing user data. */
+function getOrCreatePortfolioDataSheet_(ss) {
+  let sheet = ss.getSheetByName(PORTFOLIO_SHEET_NAME);
+  if (sheet) return sheet;
+
+  const sheets = ss.getSheets();
+  if (sheets.length === 1 && sheets[0].getName() === 'Sheet1' && sheets[0].getLastRow() === 0) {
+    sheets[0].setName(PORTFOLIO_SHEET_NAME);
+    return sheets[0];
+  }
+  return ss.insertSheet(PORTFOLIO_SHEET_NAME);
+}
+
+/** Creates the two-column Key/Value table and seeds its initial portfolio JSON. */
+function initializePortfolioTable_(sheet) {
+  const legacyHeader = String(sheet.getRange('A1').getValue() || '');
+  const legacyValue = String(sheet.getRange('A2').getValue() || '');
+  const currentValue = String(sheet.getRange('B2').getValue() || '');
+
+  // Migrate the previous one-column format (A1=Portfolio JSON, A2=<JSON>) safely.
+  if (!currentValue && legacyValue && legacyHeader.toLowerCase() === 'portfolio json') {
+    sheet.getRange('B2').setNumberFormat('@').setValue(legacyValue);
+  }
+
+  sheet.getRange('A1:B1').setValues([['Key', 'Value']]);
+  sheet.getRange('A1:B1').setFontWeight('bold').setBackground('#dcebe2');
+  sheet.setFrozenRows(1);
+  sheet.setColumnWidth(1, 180);
+  sheet.setColumnWidth(2, 620);
+  sheet.getRange('A2').setValue('portfolio');
+  sheet.getRange('B2').setNumberFormat('@');
+
+  if (!sheet.getRange('B2').getValue()) {
+    const initialPortfolio = {
+      version: 1,
+      translations: { en: {}, id: {} },
+      contact: { email: '', linkedin: '', github: '' },
+      profilePhoto: '',
+      projectImages: {}
+    };
+    sheet.getRange('B2').setValue(JSON.stringify(initialPortfolio));
+  }
 }
 
 /** Sends a short-lived OTP to the single owner email stored in Script Properties. */
@@ -151,8 +215,8 @@ function savePortfolio(token, payload) {
   const serialized = JSON.stringify(clean);
   if (serialized.length > 45000) throw new Error('Portfolio content is too large. Reduce text content and try again.');
   const sheet = getPortfolioSheet_();
-  sheet.getRange('A2').setNumberFormat('@');
-  sheet.getRange('A2').setValue(serialized);
+  sheet.getRange('B2').setNumberFormat('@');
+  sheet.getRange('B2').setValue(serialized);
   SpreadsheetApp.flush();
   return { ok: true, updatedAt: clean.updatedAt };
 }
@@ -188,14 +252,14 @@ function getPublicPortfolio_() {
 
 function readPortfolio_() {
   const sheet = getPortfolioSheet_();
-  const raw = String(sheet.getRange('A2').getValue() || '{}');
+  const raw = String(sheet.getRange('B2').getValue() || sheet.getRange('A2').getValue() || '{}');
   try { return JSON.parse(raw); } catch (err) { return {}; }
 }
 
 function getPortfolioSheet_() {
   const ss = SpreadsheetApp.openById(requiredProperty_('SPREADSHEET_ID'));
   const sheet = ss.getSheetByName(PORTFOLIO_SHEET_NAME);
-  if (!sheet) throw new Error('PortfolioData sheet not found. Run initializePortfolioStorage() first.');
+  if (!sheet) throw new Error('PortfolioData tab not found. Run initializePortfolioStorage() once from the Apps Script editor first.');
   return sheet;
 }
 
